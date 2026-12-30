@@ -28,6 +28,7 @@ VERDICT_COLORS = {
 
 # Fix: define cleanly
 COLORS = {
+    "NEEDS_REVIEW": {"red": 0.35, "green": 0.40, "blue": 0.65},
     "PASS":  {"red": 0.18, "green": 0.80, "blue": 0.44},
     "WATCH": {"red": 1.00, "green": 0.76, "blue": 0.03},
     "NO":    {"red": 0.94, "green": 0.27, "blue": 0.23},
@@ -70,10 +71,10 @@ def score_to_row(r):
         s.get("business_model", ""),
         s.get("capital_efficiency", ""),
         s.get("risk", ""),
-        r.get("total_score", ""),
+        r.get("total_score") if r.get("total_score") is not None else "",
         r.get("verdict", ""),
         r.get("strengths", ""),
-        r.get("concerns", ""),
+        " | ".join(filter(None, [r.get("concerns", ""), r.get("review_reason", "")])),
         r.get("next_step", ""),
     ]
 

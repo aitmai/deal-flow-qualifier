@@ -145,7 +145,7 @@
   /* Stats row */
   .stats-row {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     border-bottom: 1px solid var(--border);
   }
   .stat-cell {
@@ -242,6 +242,7 @@
   .verdict-WATCH { background: rgba(245,158,11,0.15); color: var(--watch); border: 1px solid rgba(245,158,11,0.4); }
   .verdict-NO    { background: rgba(239,68,68,0.15);  color: var(--no);    border: 1px solid rgba(239,68,68,0.4);  }
   .verdict-ERROR { background: rgba(107,107,138,0.15);color: var(--muted); border: 1px solid var(--border2); }
+  .verdict-NEEDS_REVIEW { background: rgba(107,107,180,0.15); color: #b6bbff; border: 1px solid var(--border2); }
 
   .total-score {
     font-family: var(--mono);
@@ -310,6 +311,10 @@
         <div class="stat-val val-no" id="ct-no">—</div>
         <div class="stat-lbl">No</div>
       </div>
+      <div class="stat-cell">
+        <div class="stat-val" id="ct-review">—</div>
+        <div class="stat-lbl">Needs review</div>
+      </div>
     </div>
 
     <div id="log"></div>
@@ -351,6 +356,12 @@
 <script>
   let evtSource = null;
 
+  function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
   function scoreClass(n) {
     if (n >= 8) return 'score-hi';
     if (n >= 6) return 'score-md';
@@ -377,20 +388,24 @@
     const tbody = document.getElementById('results-body');
     tbody.innerHTML = '';
 
-    let pass = 0, watch = 0, no = 0;
+    let pass = 0, watch = 0, no = 0, review = 0;
 
     results.forEach(r => {
       const s = r.scores || {};
-      const v = (r.verdict || 'NO').toUpperCase();
+      const v = ['PASS', 'WATCH', 'NO', 'NEEDS_REVIEW', 'ERROR'].includes(r.verdict) ? r.verdict : 'ERROR';
+      const label = v === 'NEEDS_REVIEW' ? 'Needs review' : v;
+      const total = Number.isFinite(r.total_score) ? `${r.total_score}/100` : 'Pending';
+      const totalStyle = Number.isFinite(r.total_score) ? totalClass(r.total_score) : '';
       if (v === 'PASS') pass++;
       else if (v === 'WATCH') watch++;
-      else no++;
+      else if (v === 'NO') no++;
+      else if (v === 'NEEDS_REVIEW') review++;
 
       const row = document.createElement('tr');
       row.innerHTML = `
         <td>
-          <div class="company-name">${r.company || '—'}</div>
-          <div class="company-meta">${r.sector || ''} · ${r.stage || ''}</div>
+          <div class="company-name">${escapeHtml(r.company || '—')}</div>
+          <div class="company-meta">${escapeHtml(r.sector)} · ${escapeHtml(r.stage)}</div>
         </td>
         ${scoreCell(s.market_size)}
         ${scoreCell(s.team)}
@@ -399,11 +414,11 @@
         ${scoreCell(s.business_model)}
         ${scoreCell(s.capital_efficiency)}
         ${scoreCell(s.risk)}
-        <td class="score-cell total-score ${totalClass(r.total_score)}">${r.total_score || 0}/100</td>
-        <td style="text-align:center"><span class="verdict-badge verdict-${v}">${v}</span></td>
-        <td class="text-cell">${r.strengths || '—'}</td>
-        <td class="text-cell">${r.concerns || '—'}</td>
-        <td class="next-step">${r.next_step || '—'}</td>
+        <td class="score-cell total-score ${totalStyle}">${total}</td>
+        <td style="text-align:center"><span class="verdict-badge verdict-${v}">${label}</span></td>
+        <td class="text-cell">${escapeHtml(r.strengths || '—')}</td>
+        <td class="text-cell">${escapeHtml(r.concerns || '—')}${r.review_reason ? '<br>' + escapeHtml(r.review_reason) : ''}</td>
+        <td class="next-step">${escapeHtml(r.next_step || '—')}</td>
       `;
       tbody.appendChild(row);
     });
@@ -411,6 +426,7 @@
     document.getElementById('ct-pass').textContent  = pass;
     document.getElementById('ct-watch').textContent = watch;
     document.getElementById('ct-no').textContent    = no;
+    document.getElementById('ct-review').textContent = review;
   }
 
   function addLog(ts, msg) {
@@ -418,7 +434,7 @@
     const div = document.createElement('div');
     div.className = 'log-line';
     const isErr = msg.toLowerCase().startsWith('error');
-    div.innerHTML = `<span class="log-ts">${ts}</span><span class="log-msg${isErr ? ' error' : ''}">${msg}</span>`;
+    div.innerHTML = `<span class="log-ts">${escapeHtml(ts)}</span><span class="log-msg${isErr ? ' error' : ''}">${escapeHtml(msg)}</span>`;
     log.appendChild(div);
     log.scrollTop = log.scrollHeight;
   }
@@ -439,6 +455,7 @@
     document.getElementById('ct-pass').textContent  = '—';
     document.getElementById('ct-watch').textContent = '—';
     document.getElementById('ct-no').textContent    = '—';
+    document.getElementById('ct-review').textContent = '—';
     document.getElementById('prog-fill').style.width = '0%';
     document.getElementById('prog-label').textContent = '— / —';
 

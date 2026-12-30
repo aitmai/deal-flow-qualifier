@@ -2,7 +2,7 @@ import os
 import json
 import anthropic
 
-client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"), max_retries=0)
 
 SYSTEM_PROMPT = """You are a senior venture capital analyst with 15 years of experience across early-stage and growth investments.
 You evaluate startups with precision, skepticism, and clarity. You do not hype. You do not over-penalize.
@@ -70,6 +70,76 @@ Respond ONLY with this exact JSON structure:
 }}"""
 
 
+WEIGHTS = {
+    "market_size": 2.0,
+    "team": 2.0,
+    "traction": 2.0,
+    "moat": 1.5,
+    "business_model": 1.5,
+    "capital_efficiency": 0.5,
+    "risk": 0.5,
+}
+
+
+def _decode(response):
+    raw = getattr(response.content[0], "text", "") if response.content else ""
+    try:
+        if not isinstance(raw, str):
+            raise ValueError("Model response must contain JSON text")
+        text = raw.strip()
+        if text.startswith("```"):
+            text = text.split("```")[1]
+            if text.startswith("json"):
+                text = text[4:]
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict):
+            raise ValueError("Model response must be a JSON object")
+        return raw, parsed, []
+    except ValueError as exc:
+        return raw if isinstance(raw, str) else "", {}, [str(exc)]
+
+
+def _validated_scores(parsed):
+    scores = parsed.get("scores")
+    if not isinstance(scores, dict):
+        return {}, ["Model response must contain a scores object"]
+    valid, issues = {}, []
+    for criterion in WEIGHTS:
+        value = scores.get(criterion)
+        # bool is a subclass of int; the range check also rejects NaN/Infinity.
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not 1 <= value <= 10
+        ):
+            issues.append(f"{criterion}: expected a number from 1 to 10")
+        else:
+            valid[criterion] = value
+    return valid, issues
+
+
+def _result(deal, analysis, scores, issues=(), verdict=None):
+    total = None
+    if verdict is None:
+        if len(scores) == len(WEIGHTS):
+            total = round(sum(scores[k] * w for k, w in WEIGHTS.items()), 1)
+            verdict = "PASS" if total >= 80 else "WATCH" if total >= 60 else "NO"
+        else:
+            verdict = "NEEDS_REVIEW"
+    result = {
+        "company": deal["company"], "sector": deal.get("sector", ""),
+        "stage": deal.get("stage", ""), "scores": scores,
+        "total_score": total, "verdict": verdict,
+    }
+    for key in ("strengths", "concerns", "next_step"):
+        value = analysis.get(key, "")
+        result[key] = value if isinstance(value, str) else ""
+    if issues:
+        result["review_reason"] = f"{len(scores)} of 7 criteria scored. " + "; ".join(issues)
+        result["next_step"] = "Review the unresolved criteria before assigning a final verdict."
+    return result
+
+
 def qualify_deal(deal, log_fn=None):
     prompt = SCORING_PROMPT.format(
         company=      deal.get("company",      "Unknown"),
@@ -88,68 +158,58 @@ def qualify_deal(deal, log_fn=None):
         summary=      deal.get("summary",      "No description provided."),
     )
 
+    messages = [{"role": "user", "content": prompt}]
+
+    def request_scorecard(conversation):
+        return client.messages.create(
+            model="claude-sonnet-4-6", max_tokens=1000,
+            system=SYSTEM_PROMPT, messages=conversation,
+        )
+
     try:
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=1000,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": prompt}],
-        )
-
-        raw = response.content[0].text.strip()
-
-        # Strip markdown fences if present
-        if raw.startswith("```"):
-            raw = raw.split("```")[1]
-            if raw.startswith("json"):
-                raw = raw[4:]
-        raw = raw.strip()
-
-        parsed = json.loads(raw)
-
-        # Attach metadata
-        parsed["company"] = deal["company"]
-        parsed["sector"]  = deal.get("sector", "")
-        parsed["stage"]   = deal.get("stage", "")
-
-        # Recalculate weighted total server-side
-        s = parsed.get("scores", {})
-        weighted = (
-            s.get("market_size", 0)        * 2.0 +
-            s.get("team", 0)               * 2.0 +
-            s.get("traction", 0)           * 2.0 +
-            s.get("moat", 0)               * 1.5 +
-            s.get("business_model", 0)     * 1.5 +
-            s.get("capital_efficiency", 0) * 0.5 +
-            s.get("risk", 0)               * 0.5
-        )
-        parsed["total_score"] = round(weighted, 1)
-
-        # Re-apply verdict rules server-side
-        t = parsed["total_score"]
-        if t >= 80:
-            parsed["verdict"] = "PASS"
-        elif t >= 60:
-            parsed["verdict"] = "WATCH"
-        else:
-            parsed["verdict"] = "NO"
-
+        response = request_scorecard(messages)
+    except Exception as exc:
         if log_fn:
-            log_fn(f"  → {deal['company']}: {parsed['verdict']} (score: {parsed['total_score']}/100)")
+            log_fn(f"ERROR qualifying {deal['company']}: {exc}")
+        return _result(deal, {
+            "concerns": str(exc),
+            "next_step": "Try again when the scoring service is available.",
+        }, {}, verdict="ERROR")
 
-        return parsed
-
-    except Exception as e:
+    raw, analysis, parse_issues = _decode(response)
+    scores, issues = _validated_scores(analysis)
+    issues = parse_issues + issues
+    if issues:
+        unresolved = [key for key in WEIGHTS if key not in scores]
         if log_fn:
-            log_fn(f"  ERROR qualifying {deal['company']}: {e}")
-        return {
-            "company":     deal["company"],
-            "sector":      deal.get("sector", ""),
-            "stage":       deal.get("stage", ""),
-            "scores":      {},
-            "total_score": 0,
-            "verdict":     "ERROR",
-            "strengths":   "",
-            "concerns":    str(e),
-            "next_step":   "Retry with more complete data",
-        }
+            log_fn(f"Retrying {deal['company']} once: " + "; ".join(issues))
+        repair_prompt = (
+            "Repair the invalid scorecard using the original startup data. "
+            "Return a JSON object with a scores object for these criteria only: "
+            + ", ".join(unresolved) + ". Each must be a number from 1 to 10. "
+            "Do not invent facts. The following scores are already valid and will "
+            "be preserved unchanged: " + json.dumps(scores) + ". Validation issues: "
+            + "; ".join(issues)
+        )
+        try:
+            repaired = request_scorecard(messages + [
+                {"role": "assistant", "content": raw or "No text response."},
+                {"role": "user", "content": repair_prompt},
+            ])
+            _, repair_analysis, repair_parse_issues = _decode(repaired)
+            repaired_scores, _ = _validated_scores(repair_analysis)
+            # Only fill gaps. A repair must never change an already valid score.
+            scores.update({k: v for k, v in repaired_scores.items() if k in unresolved})
+            for key in ("strengths", "concerns", "next_step"):
+                if not isinstance(analysis.get(key), str) or not analysis[key]:
+                    analysis[key] = repair_analysis.get(key, "")
+            _, issues = _validated_scores({"scores": scores})
+            issues = repair_parse_issues + issues
+        except Exception as exc:
+            issues.append(f"Repair attempt failed: {exc}")
+
+    result = _result(deal, analysis, scores, issues)
+    if log_fn:
+        summary = result.get("review_reason", f"score: {result['total_score']}/100")
+        log_fn(f"  → {deal['company']}: {result['verdict']} ({summary})")
+    return result

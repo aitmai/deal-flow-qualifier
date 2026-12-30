@@ -152,3 +152,47 @@ deal-flow-qualifier/
 ├── .env.example              ← template
 └── requirements.txt
 ```
+
+## Score validation and recovery
+
+All seven required scores must be numbers from 1 through 10, inclusive.
+Fractional scores are supported; booleans, strings, nulls, missing values,
+out-of-range values, and non-finite numbers are invalid.
+
+A valid response needs one model call. An invalid response gets exactly one
+application-level repair attempt targeting the unresolved criteria, with the
+original startup data and validation diagnostics. Already valid scores remain
+unchanged, even if the repair tries to replace them. The repaired values are
+validated before they are used; no values are clamped or guessed.
+
+If criteria remain unresolved, the result has `verdict: "NEEDS_REVIEW"`, a
+`review_reason`, the usable scores and analysis, and `total_score: null`. The
+pipeline continues. The dashboard shows **Needs review** with a **Pending** total
+and a separate count; Google Sheets retains valid criterion values and a blank
+total. These results do not count as rejected startups.
+
+An initial provider failure still produces `ERROR`, with no total. A failure
+during repair preserves the partial scorecard as `NEEDS_REVIEW`. SDK automatic
+retries are disabled so an invalid response causes at most two requests, including
+a failed repair. The trade-off is losing automatic retries for transient provider
+errors in exchange for a clear request budget. A repair adds latency and cost.
+
+Only known criterion scores and supported narrative fields are returned. This is
+not a guarantee that the model's qualitative judgments are factually correct.
+Existing weights, rounding, and verdict thresholds are preserved.
+
+## Tests
+
+After installing `requirements.txt`, run from the repository root:
+
+```bash
+python -m unittest discover -s tests -v
+node --test tests/test_dashboard.cjs
+```
+
+The Python suite includes boundary and recovery cases, a pipeline test through
+Sheets row conversion, `/status`, and `/stream`, and real SDK request-count tests
+against a local HTTP server. No API keys, Google credentials, or external service
+access are required. The JavaScript tests require Node.js 18+ and execute the
+actual dashboard script with a minimal DOM harness to check rendering, counts,
+and safe text display. They are not full browser layout tests.
