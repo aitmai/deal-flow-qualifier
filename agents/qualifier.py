@@ -1,8 +1,16 @@
 import os
 import json
-import anthropic
 
-client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+try:
+    import anthropic
+except ImportError:  # Allows unit tests to import normalize_result without the SDK installed.
+    anthropic = None
+
+
+def _get_client():
+    if anthropic is None:
+        raise RuntimeError("anthropic package is not installed")
+    return anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 
 SYSTEM_PROMPT = """You are a senior venture capital analyst with 15 years of experience across early-stage and growth investments.
 You evaluate startups with precision, skepticism, and clarity. You do not hype. You do not over-penalize.
@@ -69,6 +77,53 @@ Respond ONLY with this exact JSON structure:
   "next_step": "<one specific recommended action>"
 }}"""
 
+WEIGHTS = {
+    "market_size": 2.0,
+    "team": 2.0,
+    "traction": 2.0,
+    "moat": 1.5,
+    "business_model": 1.5,
+    "capital_efficiency": 0.5,
+    "risk": 0.5,
+}
+
+
+def _coerce_score(value):
+    try:
+        score = int(round(float(value)))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(10, score))
+
+
+def normalize_result(parsed, deal):
+    """Validate model output, clamp scores, and compute total/verdict server-side."""
+    parsed = dict(parsed) if isinstance(parsed, dict) else {}
+    raw_scores = parsed.get("scores")
+    raw_scores = raw_scores if isinstance(raw_scores, dict) else {}
+
+    scores = {key: _coerce_score(raw_scores.get(key)) for key in WEIGHTS}
+    total_score = round(sum(scores[key] * weight for key, weight in WEIGHTS.items()), 1)
+
+    if total_score >= 80:
+        verdict = "PASS"
+    elif total_score >= 60:
+        verdict = "WATCH"
+    else:
+        verdict = "NO"
+
+    return {
+        "company": deal.get("company", "Unknown"),
+        "sector": deal.get("sector", ""),
+        "stage": deal.get("stage", ""),
+        "scores": scores,
+        "total_score": total_score,
+        "verdict": verdict,
+        "strengths": parsed.get("strengths", ""),
+        "concerns": parsed.get("concerns", ""),
+        "next_step": parsed.get("next_step", ""),
+    }
+
 
 def qualify_deal(deal, log_fn=None):
     prompt = SCORING_PROMPT.format(
@@ -89,6 +144,7 @@ def qualify_deal(deal, log_fn=None):
     )
 
     try:
+        client = _get_client()
         response = client.messages.create(
             model="claude-sonnet-4-6",
             max_tokens=1000,
@@ -106,47 +162,21 @@ def qualify_deal(deal, log_fn=None):
         raw = raw.strip()
 
         parsed = json.loads(raw)
-
-        # Attach metadata
-        parsed["company"] = deal["company"]
-        parsed["sector"]  = deal.get("sector", "")
-        parsed["stage"]   = deal.get("stage", "")
-
-        # Recalculate weighted total server-side
-        s = parsed.get("scores", {})
-        weighted = (
-            s.get("market_size", 0)        * 2.0 +
-            s.get("team", 0)               * 2.0 +
-            s.get("traction", 0)           * 2.0 +
-            s.get("moat", 0)               * 1.5 +
-            s.get("business_model", 0)     * 1.5 +
-            s.get("capital_efficiency", 0) * 0.5 +
-            s.get("risk", 0)               * 0.5
-        )
-        parsed["total_score"] = round(weighted, 1)
-
-        # Re-apply verdict rules server-side
-        t = parsed["total_score"]
-        if t >= 80:
-            parsed["verdict"] = "PASS"
-        elif t >= 60:
-            parsed["verdict"] = "WATCH"
-        else:
-            parsed["verdict"] = "NO"
+        result = normalize_result(parsed, deal)
 
         if log_fn:
-            log_fn(f"  → {deal['company']}: {parsed['verdict']} (score: {parsed['total_score']}/100)")
+            log_fn(f"  → {result['company']}: {result['verdict']} (score: {result['total_score']}/100)")
 
-        return parsed
+        return result
 
     except Exception as e:
         if log_fn:
-            log_fn(f"  ERROR qualifying {deal['company']}: {e}")
+            log_fn(f"  ERROR qualifying {deal.get('company', 'Unknown')}: {e}")
         return {
-            "company":     deal["company"],
+            "company":     deal.get("company", "Unknown"),
             "sector":      deal.get("sector", ""),
             "stage":       deal.get("stage", ""),
-            "scores":      {},
+            "scores":      {key: 0 for key in WEIGHTS},
             "total_score": 0,
             "verdict":     "ERROR",
             "strengths":   "",
