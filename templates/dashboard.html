@@ -384,7 +384,7 @@
       const v = (r.verdict || 'NO').toUpperCase();
       if (v === 'PASS') pass++;
       else if (v === 'WATCH') watch++;
-      else no++;
+      else if (v === 'NO') no++;
 
       const row = document.createElement('tr');
       row.innerHTML = `
@@ -399,7 +399,7 @@
         ${scoreCell(s.business_model)}
         ${scoreCell(s.capital_efficiency)}
         ${scoreCell(s.risk)}
-        <td class="score-cell total-score ${totalClass(r.total_score)}">${r.total_score || 0}/100</td>
+        <td class="score-cell total-score ${totalClass(r.total_score)}">${v === 'ERROR' ? '—' : `${r.total_score || 0}/100`}</td>
         <td style="text-align:center"><span class="verdict-badge verdict-${v}">${v}</span></td>
         <td class="text-cell">${r.strengths || '—'}</td>
         <td class="text-cell">${r.concerns || '—'}</td>
