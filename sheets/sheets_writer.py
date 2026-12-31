@@ -31,6 +31,7 @@ COLORS = {
     "PASS":  {"red": 0.18, "green": 0.80, "blue": 0.44},
     "WATCH": {"red": 1.00, "green": 0.76, "blue": 0.03},
     "NO":    {"red": 0.94, "green": 0.27, "blue": 0.23},
+    "ERROR": {"red": 0.42, "green": 0.42, "blue": 0.54},
 }
 
 

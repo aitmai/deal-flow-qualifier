@@ -70,6 +70,42 @@ Respond ONLY with this exact JSON structure:
 }}"""
 
 
+WEIGHTS = {
+    "market_size": 2.0,
+    "team": 2.0,
+    "traction": 2.0,
+    "moat": 1.5,
+    "business_model": 1.5,
+    "capital_efficiency": 0.5,
+    "risk": 0.5,
+}
+
+
+def weighted_total(scores):
+    """Calculate a total only when all required scores are valid."""
+    if not isinstance(scores, dict):
+        raise ValueError("Expected a scores object")
+
+    total = 0.0
+    for name, weight in WEIGHTS.items():
+        if name not in scores:
+            raise ValueError(f"Missing score: {name}")
+        value = scores[name]
+        # JSON booleans are Python ints but are not numeric ratings.
+        if type(value) not in (int, float) or not 1 <= value <= 10:
+            raise ValueError(f"Invalid score for {name}: expected a number from 1 to 10")
+        total += value * weight
+    return round(total, 1)
+
+
+def verdict_for(total):
+    if total >= 80:
+        return "PASS"
+    if total >= 60:
+        return "WATCH"
+    return "NO"
+
+
 def qualify_deal(deal, log_fn=None):
     prompt = SCORING_PROMPT.format(
         company=      deal.get("company",      "Unknown"),
@@ -112,27 +148,8 @@ def qualify_deal(deal, log_fn=None):
         parsed["sector"]  = deal.get("sector", "")
         parsed["stage"]   = deal.get("stage", "")
 
-        # Recalculate weighted total server-side
-        s = parsed.get("scores", {})
-        weighted = (
-            s.get("market_size", 0)        * 2.0 +
-            s.get("team", 0)               * 2.0 +
-            s.get("traction", 0)           * 2.0 +
-            s.get("moat", 0)               * 1.5 +
-            s.get("business_model", 0)     * 1.5 +
-            s.get("capital_efficiency", 0) * 0.5 +
-            s.get("risk", 0)               * 0.5
-        )
-        parsed["total_score"] = round(weighted, 1)
-
-        # Re-apply verdict rules server-side
-        t = parsed["total_score"]
-        if t >= 80:
-            parsed["verdict"] = "PASS"
-        elif t >= 60:
-            parsed["verdict"] = "WATCH"
-        else:
-            parsed["verdict"] = "NO"
+        parsed["total_score"] = weighted_total(parsed.get("scores"))
+        parsed["verdict"] = verdict_for(parsed["total_score"])
 
         if log_fn:
             log_fn(f"  → {deal['company']}: {parsed['verdict']} (score: {parsed['total_score']}/100)")
