@@ -20,17 +20,11 @@ HEADERS = [
     "Key Strengths", "Key Concerns", "Next Step"
 ]
 
-VERDICT_COLORS = {
-    "PASS":  {"red": 0.18, "green": 0.80, "blue": 0.44},   # green
-    "WATCH": {"red": 1.00, "green": 0.76, "blue": 0.03},   # amber
-    "PASS":  {"red": 0.94, "green": 0.27, "blue": 0.23},   # red — overwritten below
-}
-
-# Fix: define cleanly
 COLORS = {
     "PASS":  {"red": 0.18, "green": 0.80, "blue": 0.44},
     "WATCH": {"red": 1.00, "green": 0.76, "blue": 0.03},
     "NO":    {"red": 0.94, "green": 0.27, "blue": 0.23},
+    "ERROR": {"red": 0.42, "green": 0.42, "blue": 0.54},
 }
 
 
@@ -52,6 +46,7 @@ def ensure_tab(sh):
 
     # Always write/refresh headers
     ws.update([HEADERS], "A1")
+    ws.format("A1:P1", {"textFormat": {"bold": True}})
     return ws
 
 
@@ -83,21 +78,27 @@ def write_results(results):
     sh = gc.open(SHEET_NAME)
     ws = ensure_tab(sh)
 
+    end_col = chr(ord("A") + len(HEADERS) - 1)
+    last_row = max(ws.row_count, 2)
+    # Clear stale rows/formats from prior runs so the sheet mirrors this run.
+    ws.batch_clear([f"A2:{end_col}{last_row}"])
+    ws.format(f"A2:{end_col}{last_row}", {
+        "backgroundColor": {"red": 1, "green": 1, "blue": 1},
+        "textFormat": {"bold": False, "foregroundColor": {"red": 0, "green": 0, "blue": 0}},
+    })
+
     rows = [score_to_row(r) for r in results]
     if not rows:
         return
 
-    # Append after header row
-    start_row = 2
-    end_col = chr(ord("A") + len(HEADERS) - 1)
-    range_str = f"A{start_row}:{end_col}{start_row + len(rows) - 1}"
+    range_str = f"A2:{end_col}{1 + len(rows)}"
     ws.update(rows, range_str)
 
     # Color-code the Verdict column (column M = index 13)
     for i, r in enumerate(results):
-        verdict = r.get("verdict", "NO").upper()
+        verdict = str(r.get("verdict", "NO")).upper()
         color = COLORS.get(verdict, COLORS["NO"])
-        row_num = start_row + i
+        row_num = 2 + i
         ws.format(f"M{row_num}", {
             "backgroundColor": color,
             "textFormat": {"bold": True, "foregroundColor": {"red": 1, "green": 1, "blue": 1}}
